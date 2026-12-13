@@ -1,0 +1,454 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  USER
+  TESTER
+}
+
+model User {
+  id            Int       @id @default(autoincrement())
+  username      String    @unique
+  email         String?   @unique
+  emailVerified Boolean   @default(false) @map("email_verified")
+  passwordHash  String    @map("password_hash")
+  role          Role      @default(USER)
+  /// Internal balance: 1 point = 1 RUB. Can buy courses/modules when balance >= price.
+  points        Int       @default(0)
+  /// Unique personal referral code (auto-generated). Many buyers can use it; each buyer only once ever.
+  referralCode  String?   @unique @map("referral_code") @db.VarChar(32)
+  /// Max bound devices. Null = unlimited. Default 5. ADMIN role is always unlimited.
+  maxDevices    Int?      @default(5) @map("max_devices")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  lastActiveAt  DateTime? @map("last_active_at")
+  grantedCourses UserCourse[] @relation("UserAccess")
+  grantedOthers  UserCourse[] @relation("GrantedBy")
+  progress       UserProgress[]
+  purchases      Purchase[]
+  visits         SiteVisit[]
+  devices        UserDevice[]
+  payments       Payment[]
+  pointTransactions PointTransaction[] @relation("PointOwner")
+  pointAdjustments  PointTransaction[] @relation("PointAdjuster")
+  referralOwned     ReferralRedemption[] @relation("ReferralOwner")
+  referralUsed      ReferralRedemption[] @relation("ReferralBuyer")
+  referralActivated ReferralRedemption[] @relation("ReferralActivator")
+  sectionAccesses UserSectionAccess[] @relation("TesterSectionAccess")
+  grantedSections UserSectionAccess[] @relation("SectionAccessGranter")
+  sectionGrants     UserSectionGrant[]  @relation("StudentSectionGrant")
+  grantedSectionGrants UserSectionGrant[] @relation("SectionGrantGranter")
+  tabAccesses     UserTabAccess[]     @relation("TesterTabAccess")
+  grantedTabs     UserTabAccess[]     @relation("TabAccessGranter")
+  emailTokens     EmailVerificationToken[]
+  passwordResetTokens PasswordResetToken[]
+  supportTickets  SupportTicket[]        @relation("TicketOwner")
+  supportMessages SupportTicketMessage[]
+  pdConsents      PersonalDataConsent[]
+
+  @@map("users")
+}
+
+enum PointTxType {
+  ADMIN_ADJUST
+  PURCHASE_COURSE
+  PURCHASE_SECTION
+  REFERRAL_REWARD
+}
+
+/// Admin marked that a buyer applied someone's referral code → owner gets points.
+/// Each buyer may redeem only once (any code). The same code may be used by many buyers.
+model ReferralRedemption {
+  id            Int      @id @default(autoincrement())
+  code          String   @db.VarChar(32)
+  ownerId       Int      @map("owner_id")
+  buyerId       Int      @unique @map("buyer_id")
+  activatedBy   Int      @map("activated_by")
+  pointsAwarded Int      @default(200) @map("points_awarded")
+  note          String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  owner     User @relation("ReferralOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  buyer     User @relation("ReferralBuyer", fields: [buyerId], references: [id], onDelete: Cascade)
+  activator User @relation("ReferralActivator", fields: [activatedBy], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+  @@index([code])
+  @@index([createdAt])
+  @@map("referral_redemptions")
+}
+
+/// Ledger of point balance changes (1 point = 1 RUB).
+model PointTransaction {
+  id          Int         @id @default(autoincrement())
+  userId      Int         @map("user_id")
+  delta       Int
+  balanceAfter Int        @map("balance_after")
+  type        PointTxType
+  note        String?
+  courseId    Int?        @map("course_id")
+  sectionId   Int?        @map("section_id")
+  createdBy   Int?        @map("created_by")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  user    User  @relation("PointOwner", fields: [userId], references: [id], onDelete: Cascade)
+  adjuster User? @relation("PointAdjuster", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("point_transactions")
+}
+
+model EmailVerificationToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  token     String   @unique
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("email_verification_tokens")
+}
+
+model PasswordResetToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  token     String   @unique
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Bound browser/device for an account. Limit is per-user (default 5; ADMIN unlimited).
+model UserDevice {
+  id         Int      @id @default(autoincrement())
+  userId     Int      @map("user_id")
+  deviceId   String   @map("device_id")
+  userAgent  String?  @map("user_agent") @db.VarChar(500)
+  createdAt  DateTime @default(now()) @map("created_at")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId])
+  @@index([userId])
+  @@map("user_devices")
+}
+
+model Subject {
+  id          Int      @id @default(autoincrement())
+  slug        String   @unique
+  name        String
+  description String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("subjects")
+}
+
+model Course {
+  id          Int           @id @default(autoincrement())
+  slug        String        @unique
+  title       String
+  description String?
+  subject       String
+  /// Year of study at uni (1 = first year, 2 = second, ...). Not the learning material itself.
+  studyYear     Int           @default(1) @map("study_year")
+  /// Price in rubles (shown to students before purchase).
+  price         Int           @default(0)
+  /// Paid full access duration in days (default 30 = 1 month).
+  accessDurationDays Int      @default(30) @map("access_duration_days")
+  imageUrl      String?       @map("image_url")
+  isPublished   Boolean       @default(false) @map("is_published")
+  showInCatalog Boolean       @default(false) @map("show_in_catalog")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+  sections      Section[]
+  userCourses   UserCourse[]
+  purchases     Purchase[]
+  payments      Payment[]
+
+  @@map("courses")
+}
+
+model Section {
+  id        Int       @id @default(autoincrement())
+  courseId   Int       @map("course_id")
+  title     String
+  sortOrder Int       @default(0) @map("sort_order")
+  /// Price in rubles for buying this module alone. 0 = not sold separately.
+  price     Int       @default(0)
+  course    Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  tabs      Tab[]
+  testerAccess UserSectionAccess[]
+  studentGrants UserSectionGrant[]
+  payments  Payment[]
+
+  @@map("sections")
+}
+
+/// Student paid (or admin-granted) access to a single module/section.
+model UserSectionGrant {
+  id        Int       @id @default(autoincrement())
+  userId    Int       @map("user_id")
+  sectionId Int       @map("section_id")
+  grantedAt DateTime  @default(now()) @map("granted_at")
+  expiresAt DateTime? @map("expires_at")
+  grantedBy Int?      @map("granted_by")
+
+  user    User    @relation("StudentSectionGrant", fields: [userId], references: [id], onDelete: Cascade)
+  section Section @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  granter User?   @relation("SectionGrantGranter", fields: [grantedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId, sectionId])
+  @@index([userId])
+  @@index([sectionId])
+  @@map("user_section_grants")
+}
+
+/// Sections a TESTER user may view/edit (granted by admin).
+model UserSectionAccess {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  sectionId Int      @map("section_id")
+  grantedAt DateTime @default(now()) @map("granted_at")
+  grantedBy Int?     @map("granted_by")
+
+  user    User    @relation("TesterSectionAccess", fields: [userId], references: [id], onDelete: Cascade)
+  section Section @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  granter User?   @relation("SectionAccessGranter", fields: [grantedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId, sectionId])
+  @@index([userId])
+  @@map("user_section_access")
+}
+
+/// Tabs (themes) a TESTER user may view/edit (granted by admin).
+model UserTabAccess {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  tabId     Int      @map("tab_id")
+  grantedAt DateTime @default(now()) @map("granted_at")
+  grantedBy Int?     @map("granted_by")
+
+  user    User @relation("TesterTabAccess", fields: [userId], references: [id], onDelete: Cascade)
+  tab     Tab  @relation(fields: [tabId], references: [id], onDelete: Cascade)
+  granter User? @relation("TabAccessGranter", fields: [grantedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId, tabId])
+  @@index([userId])
+  @@map("user_tab_access")
+}
+
+model Tab {
+  id        Int       @id @default(autoincrement())
+  sectionId Int       @map("section_id")
+  title     String
+  sortOrder Int       @default(0) @map("sort_order")
+  section   Section   @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  contents  Content[]
+  exercises Json?
+  testerAccess UserTabAccess[]
+
+  @@map("tabs")
+}
+
+model Content {
+  id        Int     @id @default(autoincrement())
+  tabId     Int     @map("tab_id")
+  title     String?
+  type      String
+  data      Json
+  sortOrder Int     @default(0) @map("sort_order")
+  tab       Tab     @relation(fields: [tabId], references: [id], onDelete: Cascade)
+
+  @@map("contents")
+}
+
+model UserCourse {
+  id        Int       @id @default(autoincrement())
+  userId    Int       @map("user_id")
+  courseId   Int      @map("course_id")
+  grantedAt DateTime  @default(now()) @map("granted_at")
+  expiresAt DateTime? @map("expires_at")
+  grantedBy Int?      @map("granted_by")
+  user      User      @relation("UserAccess", fields: [userId], references: [id], onDelete: Cascade)
+  course    Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  granter   User?     @relation("GrantedBy", fields: [grantedBy], references: [id], onDelete: SetNull)
+
+  @@unique([userId, courseId])
+  @@map("user_courses")
+}
+
+model UserProgress {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  tabId     Int?     @map("tab_id")
+  contentId Int?     @map("content_id")
+  type      String
+  score     Int?
+  total     Int?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, tabId, type])
+  @@unique([userId, contentId, type])
+  @@map("user_progress")
+}
+
+/// Recorded paid access (amount in rubles). Used for admin revenue stats.
+model Purchase {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  courseId  Int      @map("course_id")
+  sectionId Int?     @map("section_id")
+  amount    Int
+  note      String?
+  createdBy Int?     @map("created_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([courseId])
+  @@index([sectionId])
+  @@map("purchases")
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  CANCELED
+}
+
+model Payment {
+  id               Int           @id @default(autoincrement())
+  userId           Int           @map("user_id")
+  courseId         Int           @map("course_id")
+  /// If set — payment is for a single module; otherwise full course.
+  sectionId        Int?          @map("section_id")
+  amount           Int
+  status           PaymentStatus @default(PENDING)
+  yookassaId       String?       @unique @map("yookassa_id")
+  confirmationUrl  String?       @map("confirmation_url")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course  Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  section Section? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, courseId])
+  @@index([userId, sectionId])
+  @@index([status])
+  @@map("payments")
+}
+
+model SiteVisit {
+  id        Int      @id @default(autoincrement())
+  path      String
+  userId    Int?     @map("user_id")
+  sessionId String   @map("session_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([sessionId, createdAt])
+  @@map("site_visits")
+}
+
+enum SupportTicketStatus {
+  OPEN
+  CLOSED
+}
+
+model SupportTicket {
+  id        Int                 @id @default(autoincrement())
+  userId    Int                 @map("user_id")
+  subject   String              @db.VarChar(200)
+  status    SupportTicketStatus @default(OPEN)
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  user     User                   @relation("TicketOwner", fields: [userId], references: [id], onDelete: Cascade)
+  messages SupportTicketMessage[]
+
+  @@index([userId, status])
+  @@index([status, updatedAt])
+  @@map("support_tickets")
+}
+
+model SupportTicketMessage {
+  id        Int      @id @default(autoincrement())
+  ticketId  Int      @map("ticket_id")
+  authorId  Int      @map("author_id")
+  body      String   @db.Text
+  isStaff   Boolean  @default(false) @map("is_staff")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@map("support_ticket_messages")
+}
+
+enum LegalDocumentType {
+  POLICY
+  CONSENT
+  OFFER
+}
+
+/// Immutable revision of a public legal document (policy / consent).
+model LegalDocumentRevision {
+  id          Int               @id @default(autoincrement())
+  type        LegalDocumentType
+  version     String            @db.VarChar(32)
+  title       String
+  bodyText    String            @map("body_text") @db.Text
+  effectiveAt DateTime          @map("effective_at")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  consents PersonalDataConsent[]
+
+  @@unique([type, version])
+  @@index([type, effectiveAt])
+  @@map("legal_document_revisions")
+}
+
+/// Fact of accepting a specific Consent revision (checkbox / button).
+model PersonalDataConsent {
+  id           Int      @id @default(autoincrement())
+  revisionId   Int      @map("revision_id")
+  userId       Int?     @map("user_id")
+  subjectKey   String?  @map("subject_key") @db.VarChar(200)
+  source       String   @db.VarChar(64)
+  action       String   @db.VarChar(64)
+  ip           String?  @db.VarChar(64)
+  userAgent    String?  @map("user_agent") @db.VarChar(500)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  revision LegalDocumentRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+  user     User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([revisionId, createdAt])
+  @@index([source, createdAt])
+  @@map("personal_data_consents")
+}
